@@ -123,7 +123,7 @@ registry_handle_global (void *data,
             &zwp_input_method_manager_v2_interface, 1);
     } else if (!strcmp (interface, "wl_output")) {
         struct wl_output *output = wl_registry_bind (registry, name,
-            &wl_output_interface, 2);
+            &wl_output_interface, 4);
         squeek_outputs_register(wayland->outputs, output, name);
     } else if (!strcmp(interface, "wl_seat")) {
         wayland->seat = wl_registry_bind(registry, name,
@@ -150,7 +150,8 @@ static const struct wl_registry_listener registry_listener = {
 };
 
 
-void init_wayland(struct squeek_wayland *wayland) {
+void init_wayland(struct squeek_wayland *wayland, uint32_t backend) {
+    gboolean uinput = (backend == 1);
     // Set up Wayland
     gdk_set_allowed_backends ("wayland");
     GdkDisplay *gdk_display = gdk_display_get_default ();
@@ -170,8 +171,12 @@ void init_wayland(struct squeek_wayland *wayland) {
         exit(1);
     }
     if (!wayland->virtual_keyboard_manager) {
-        g_error("No virtual keyboard manager Wayland global available.");
-        exit(1);
+        if (uinput) {
+            g_debug("No virtual keyboard manager Wayland global available; using uinput backend");
+        } else {
+            g_error("No virtual keyboard manager Wayland global available.");
+            exit(1);
+        }
     }
     if (!wayland->layer_shell) {
         g_error("No layer shell global available.");
@@ -187,7 +192,7 @@ void init_wayland(struct squeek_wayland *wayland) {
             wayland->input_method_manager,
             wayland->seat);
     }
-    if (wayland->virtual_keyboard_manager) {
+    if (!uinput && wayland->virtual_keyboard_manager) {
         wayland->virtual_keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(
             wayland->virtual_keyboard_manager,
             wayland->seat);
@@ -366,8 +371,19 @@ main (int argc, char **argv)
     SqueekboardDebugFlags debug_flags = SQUEEKBOARD_DEBUG_FLAG_NONE;
     g_autoptr (GError) err = NULL;
     g_autoptr(GOptionContext) opt_context = NULL;
+    gchar *backend_str = NULL;
+    gchar *output_str = NULL;
+    gboolean force_show = FALSE;
+    uint32_t backend = 0;
+    const char *output_name = NULL;
 
     const GOptionEntry options [] = {
+        { "backend", 'b', 0, G_OPTION_ARG_STRING, &backend_str,
+          "Input backend: 'wayland' or 'uinput'", "BACKEND" },
+        { "force-show", 'f', 0, G_OPTION_ARG_NONE, &force_show,
+          "Force the keyboard visible", NULL },
+        { "output", 'o', 0, G_OPTION_ARG_STRING, &output_str,
+          "Output to show the keyboard on", "NAME" },
         { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
     };
     opt_context = g_option_context_new ("- A on screen keyboard");
@@ -377,6 +393,22 @@ main (int argc, char **argv)
     if (!g_option_context_parse (opt_context, &argc, &argv, &err)) {
         g_warning ("%s", err->message);
         return 1;
+    }
+
+    if (backend_str != NULL) {
+        if (g_strcmp0 (backend_str, "uinput") == 0) {
+            backend = 1;
+        } else if (g_strcmp0 (backend_str, "wayland") == 0) {
+            backend = 0;
+        } else {
+            g_printerr ("Unknown backend '%s'\n", backend_str);
+            return 1;
+        }
+    }
+
+    output_name = output_str;
+    if (output_name == NULL) {
+        output_name = g_getenv ("ARMADA_VIRTUAL_KEYBOARD_CONNECTOR");
     }
 
     textdomain (GETTEXT_PACKAGE);
@@ -389,6 +421,9 @@ main (int argc, char **argv)
     }
 
     debug_flags = parse_debug_env ();
+    if (force_show) {
+        debug_flags |= SQUEEKBOARD_DEBUG_FLAG_FORCE_SHOW;
+    }
     eek_init ();
 
     phosh_theme_init ();
@@ -396,7 +431,7 @@ main (int argc, char **argv)
     struct squeekboard instance = {0};
 
     // Also initializes wayland
-    struct rsobjects rsobjects = squeek_init();
+    struct rsobjects rsobjects = squeek_init(backend, output_name);
 
     instance.settings_context = eekboard_context_service_new(rsobjects.state_manager);
 

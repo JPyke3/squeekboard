@@ -19,6 +19,7 @@ pub enum Modifier {
     Control,
     Alt,
     Mod4,
+    AltGr,
 }
 
 /// Action to perform on the keypress and, in reverse, on keyrelease

@@ -211,7 +211,7 @@ pub mod c {
     pub mod procedures {
         use super::*;
 
-        /// Release pointer in the specified position
+        /// Release the button held by a single touch point.
         #[no_mangle]
         pub extern "C"
         fn squeek_layout_release(
@@ -222,6 +222,7 @@ pub mod c {
             popover: actors::popover::c::Actor,
             app_state: receiver::c::State,
             ui_keyboard: EekGtkKeyboard,
+            point_id: u64,
         ) {
             let time = Timestamp(time);
             let layout = unsafe { &mut *layout };
@@ -235,18 +236,14 @@ pub mod c {
                 keyboard: ui_keyboard,
             };
 
-            // The list must be copied,
-            // because it will be mutated in the loop
-            let pressed_buttons
-                = layout.state.active_buttons.clone();
-            for (button, _key_state) in pressed_buttons.iter_pressed() {
+            if let Some(button) = layout.state.point_buttons.remove(&point_id) {
                 seat::handle_release_key(
                     layout,
                     &mut submission,
                     Some(&ui_backend),
                     time,
                     Some((&popover_state, app_state.clone())),
-                    button,
+                    &button,
                 );
             }
             drawing::queue_redraw(ui_keyboard);
@@ -276,6 +273,7 @@ pub mod c {
                     button,
                 );
             }
+            layout.state.point_buttons.clear();
         }
 
         #[no_mangle]
@@ -287,6 +285,7 @@ pub mod c {
             widget_to_layout: Transformation,
             time: u32,
             ui_keyboard: EekGtkKeyboard,
+            point_id: u64,
         ) {
             let layout = unsafe { &mut *layout };
             let submission = submission.clone_ref();
@@ -303,6 +302,18 @@ pub mod c {
                     row,
                     position_in_row,
                 };
+
+                if let Some(previous) = layout.state.point_buttons.insert(point_id, button.clone()) {
+                    seat::handle_release_key(
+                        layout,
+                        &mut submission,
+                        None,
+                        Timestamp(time),
+                        None,
+                        &previous,
+                    );
+                }
+
                 seat::handle_press_key(
                     layout,
                     &mut submission,
@@ -317,9 +328,6 @@ pub mod c {
             };
         }
 
-        // FIXME: this will work funny
-        // when 2 touch points are on buttons and moving one after another
-        // Solution is to have separate pressed lists for each point
         #[no_mangle]
         pub extern "C"
         fn squeek_layout_drag(
@@ -331,13 +339,12 @@ pub mod c {
             popover: actors::popover::c::Actor,
             app_state: receiver::c::State,
             ui_keyboard: EekGtkKeyboard,
+            point_id: u64,
         ) {
             let time = Timestamp(time);
             let layout = unsafe { &mut *layout };
             let submission = submission.clone_ref();
             let mut submission = submission.borrow_mut();
-            // We only need to query state here, not update.
-            // A copy is enough.
             let popover_state = popover.clone_owned();
             let app_state = app_state.clone_owned();
             let ui_backend = UIBackend {
@@ -348,61 +355,109 @@ pub mod c {
                 Point { x: x_widget, y: y_widget }
             );
 
-            let pressed_buttons = layout.state.active_buttons.clone();
-            let pressed_buttons = pressed_buttons.iter_pressed();
-            let button_info = layout.find_index_by_position(point);
+            let pressed_button = layout.state.point_buttons.get(&point_id).cloned();
+            let Some(pressed_button) = pressed_button else {
+                drawing::queue_redraw(ui_keyboard);
+                return;
+            };
 
-            if let Some((row, position_in_row)) = button_info {
-                let current_pos = ButtonPosition {
+            if let Some((row, position_in_row)) = layout.find_index_by_position(point) {
+                let new_button = ButtonPosition {
                     view: layout.state.current_view.clone(),
                     row,
                     position_in_row,
                 };
-                let mut found = false;
-                for (button, _key_state) in pressed_buttons {
-                    if button == &current_pos {
-                        found = true;
-                    } else {
-                        seat::handle_release_key(
-                            layout,
-                            &mut submission,
-                            Some(&ui_backend),
-                            time,
-                            Some((&popover_state, app_state.clone())),
-                            button,
-                        );
-                    }
-                }
-                if !found {
-                    let button = ButtonPosition {
-                        view: layout.state.current_view.clone(),
-                        row,
-                        position_in_row,
-                    };
-                    seat::handle_press_key(
-                        layout,
-                        &mut submission,
-                        time,
-                        &button,
-                    );
-                    // maybe TODO: draw on the display buffer here
-                    unsafe {
-                        eek_gtk_keyboard_emit_feedback(ui_keyboard);
-                    }
-                }
-            } else {
-                for (button, _key_state) in pressed_buttons {
+                if new_button != pressed_button {
                     seat::handle_release_key(
                         layout,
                         &mut submission,
                         Some(&ui_backend),
                         time,
                         Some((&popover_state, app_state.clone())),
-                        button,
+                        &pressed_button,
                     );
+                    seat::handle_press_key(
+                        layout,
+                        &mut submission,
+                        time,
+                        &new_button,
+                    );
+                    layout.state.point_buttons.insert(point_id, new_button);
+                    unsafe {
+                        eek_gtk_keyboard_emit_feedback(ui_keyboard);
+                    }
                 }
+            } else {
+                seat::handle_release_key(
+                    layout,
+                    &mut submission,
+                    Some(&ui_backend),
+                    time,
+                    Some((&popover_state, app_state.clone())),
+                    &pressed_button,
+                );
+                layout.state.point_buttons.remove(&point_id);
             }
             drawing::queue_redraw(ui_keyboard);
+        }
+
+        /// Returns 1 when the button under the given point should auto-repeat.
+        #[no_mangle]
+        pub extern "C"
+        fn squeek_layout_key_repeatable_at(
+            layout: *const Layout,
+            x_widget: f64, y_widget: f64,
+            widget_to_layout: Transformation,
+        ) -> u8 {
+            let layout = unsafe { &*layout };
+            let point = widget_to_layout.forward(
+                Point { x: x_widget, y: y_widget }
+            );
+            match layout.find_index_by_position(point) {
+                Some((row, position_in_row)) => {
+                    let button = ButtonPosition {
+                        view: layout.state.current_view.clone(),
+                        row,
+                        position_in_row,
+                    };
+                    match layout.shape.get_button(&button) {
+                        Some(button) => seat::is_repeatable(&button.action) as u8,
+                        None => 0,
+                    }
+                },
+                None => 0,
+            }
+        }
+
+        /// Emit one more press+release for the button held by a touch point.
+        #[no_mangle]
+        pub extern "C"
+        fn squeek_layout_repeat_key(
+            layout: *mut Layout,
+            submission: CSubmission,
+            time: u32,
+            point_id: u64,
+        ) -> u8 {
+            let layout = unsafe { &mut *layout };
+            let submission = submission.clone_ref();
+            let mut submission = submission.borrow_mut();
+
+            let Some(button) = layout.state.point_buttons.get(&point_id).cloned() else {
+                return 0;
+            };
+            let Some(key) = layout.shape.get_button(&button) else {
+                return 0;
+            };
+            if !seat::is_repeatable(&key.action) {
+                return 0;
+            }
+
+            submission.handle_repeat(
+                (&button).into(),
+                &key.keycodes,
+                Timestamp(time),
+            );
+            1
         }
 
         #[cfg(test)]
@@ -735,6 +790,9 @@ pub struct LayoutState {
     /// Latched/locked appearance is derived from current view
     /// and button metadata.
     pub active_buttons: ActiveButtons,
+    /// Button currently pressed by each touch point,
+    /// keyed by the point id passed from the C touch handling.
+    pub point_buttons: HashMap<u64, ButtonPosition>,
 }
 
 /// A builder structure for picking up layout data from storage
@@ -872,6 +930,7 @@ impl Layout {
                 current_view: "base".to_owned(),
                 view_latched: LatchedState::Not,
                 active_buttons: ActiveButtons(HashMap::new()),
+                point_buttons: HashMap::new(),
             },
         }
     }
@@ -1093,6 +1152,19 @@ pub struct UIBackend {
 /// Top level procedures, dispatching to everything
 mod seat {
     use super::*;
+
+    pub fn is_repeatable(action: &Action) -> bool {
+        match action {
+            Action::Erase => true,
+            Action::Submit { keys, .. } => keys.iter().any(|key| {
+                matches!(
+                    key.0.as_str(),
+                    "BackSpace" | "Delete" | "Left" | "Right" | "Up" | "Down"
+                )
+            }),
+            _ => false,
+        }
+    }
 
     fn handle_press_key_cleaner(
         shape: &LayoutData,
@@ -1341,6 +1413,7 @@ mod test {
                 current_view: "base".into(),
                 view_latched: LatchedState::Not,
                 active_buttons: ActiveButtons(HashMap::new()),
+                point_buttons: HashMap::new(),
             },
             shape: LayoutData {
                 keymaps: Vec::new(),
@@ -1421,6 +1494,7 @@ mod test {
                 current_view: "base".into(),
                 view_latched: LatchedState::Not,
                 active_buttons: ActiveButtons(HashMap::new()),
+                point_buttons: HashMap::new(),
             },
             shape: LayoutData {
                 keymaps: Vec::new(),
@@ -1492,6 +1566,7 @@ mod test {
                 current_view: "base".into(),
                 view_latched: LatchedState::Not,
                 active_buttons: ActiveButtons(HashMap::new()),
+                point_buttons: HashMap::new(),
             },
             shape: LayoutData {
                 keymaps: Vec::new(),

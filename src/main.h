@@ -29,7 +29,7 @@ struct rsobjects {
 
 void register_ui_loop_handler(struct receiver *receiver, struct panel_manager *panel, struct squeek_popover *popover, EekboardContextService *hint_manager, DBusHandler *dbus_handler);
 
-struct rsobjects squeek_init(void);
+struct rsobjects squeek_init(uint32_t backend, const char *output_name);
 
 void squeek_state_send_force_visible(struct squeek_state_manager *state);
 void squeek_state_send_force_hidden(struct squeek_state_manager *state);

@@ -55,7 +55,7 @@ typedef struct _EekGtkKeyboardPrivate
 
     Layout *keyboard; // unowned reference; it's kept in server-context
 
-    GdkEventSequence *sequence; // unowned reference
+    GHashTable *repeat_states; // point id -> RepeatState*
     LfbEvent *event;
 
     gulong kb_signal;
@@ -151,8 +151,112 @@ on_event_triggered (LfbEvent      *event,
     }
 }
 
+#define REPEAT_INITIAL_DELAY_MS 350
+#define REPEAT_INTERVAL_MS 40
+#define MOUSE_POINT_ID 1
+
+typedef struct {
+    EekGtkKeyboard *self;
+    guint64 point_id;
+    guint initial_source_id;
+    guint repeat_source_id;
+} RepeatState;
+
+static gboolean repeat_key_cb (gpointer user_data);
+
+static gboolean
+repeat_initial_cb (gpointer user_data)
+{
+    RepeatState *state = user_data;
+    state->initial_source_id = 0;
+    if (!repeat_key_cb (state)) {
+        return G_SOURCE_REMOVE;
+    }
+    state->repeat_source_id = g_timeout_add (REPEAT_INTERVAL_MS,
+                                             repeat_key_cb, state);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean
+repeat_key_cb (gpointer user_data)
+{
+    RepeatState *state = user_data;
+    EekGtkKeyboardPrivate *priv =
+        eek_gtk_keyboard_get_instance_private (state->self);
+
+    if (!priv->keyboard) {
+        return G_SOURCE_REMOVE;
+    }
+
+    return squeek_layout_repeat_key (priv->keyboard->layout,
+                                     priv->submission,
+                                     gdk_event_get_time (NULL),
+                                     state->point_id)
+        ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+static void
+repeat_free (RepeatState *state)
+{
+    if (state->initial_source_id != 0) {
+        g_source_remove (state->initial_source_id);
+        state->initial_source_id = 0;
+    }
+    if (state->repeat_source_id != 0) {
+        g_source_remove (state->repeat_source_id);
+        state->repeat_source_id = 0;
+    }
+    g_free (state);
+}
+
+static void
+repeat_cancel (EekGtkKeyboard *self, guint64 point_id)
+{
+    EekGtkKeyboardPrivate *priv =
+        eek_gtk_keyboard_get_instance_private (self);
+    gpointer key = (gpointer) (guintptr) point_id;
+    RepeatState *state = g_hash_table_lookup (priv->repeat_states, key);
+    if (state) {
+        repeat_free (state);
+        g_hash_table_remove (priv->repeat_states, key);
+    }
+}
+
+static void
+repeat_cancel_all (EekGtkKeyboard *self)
+{
+    EekGtkKeyboardPrivate *priv =
+        eek_gtk_keyboard_get_instance_private (self);
+    GHashTableIter iter;
+    gpointer value;
+
+    g_hash_table_iter_init (&iter, priv->repeat_states);
+    while (g_hash_table_iter_next (&iter, NULL, &value)) {
+        repeat_free (value);
+    }
+    g_hash_table_remove_all (priv->repeat_states);
+}
+
+static void
+repeat_start (EekGtkKeyboard *self, guint64 point_id)
+{
+    EekGtkKeyboardPrivate *priv =
+        eek_gtk_keyboard_get_instance_private (self);
+    RepeatState *state;
+
+    repeat_cancel (self, point_id);
+
+    state = g_new0 (RepeatState, 1);
+    state->self = self;
+    state->point_id = point_id;
+    state->initial_source_id = g_timeout_add (REPEAT_INITIAL_DELAY_MS,
+                                              repeat_initial_cb, state);
+    g_hash_table_insert (priv->repeat_states,
+                         (gpointer) (guintptr) point_id, state);
+}
+
 static void depress(EekGtkKeyboard *self,
-                    gdouble x, gdouble y, guint32 time)
+                    gdouble x, gdouble y, guint32 time, guint64 point_id)
 {
     EekGtkKeyboardPrivate *priv = eek_gtk_keyboard_get_instance_private (self);
     if (!priv->keyboard) {
@@ -160,31 +264,40 @@ static void depress(EekGtkKeyboard *self,
     }
     squeek_layout_depress(priv->keyboard->layout,
                           priv->submission,
-                          x, y, priv->render_geometry.widget_to_layout, time, self);
+                          x, y, priv->render_geometry.widget_to_layout, time, self,
+                          point_id);
+    if (squeek_layout_key_repeatable_at(priv->keyboard->layout, x, y,
+                                        priv->render_geometry.widget_to_layout)) {
+        repeat_start (self, point_id);
+    }
 }
 
 static void drag(EekGtkKeyboard *self,
-                 gdouble x, gdouble y, guint32 time)
+                 gdouble x, gdouble y, guint32 time, guint64 point_id)
 {
     EekGtkKeyboardPrivate *priv = eek_gtk_keyboard_get_instance_private (self);
     if (!priv->keyboard) {
         return;
     }
-    squeek_layout_drag(eekboard_context_service_get_keyboard(priv->eekboard_context)->layout,
+    repeat_cancel (self, point_id);
+    squeek_layout_drag(priv->keyboard->layout,
                        priv->submission,
                        x, y, priv->render_geometry.widget_to_layout, time,
-                       priv->popover, priv->state_manager, self);
+                       priv->popover, priv->state_manager, self,
+                       point_id);
 }
 
-static void release(EekGtkKeyboard *self, guint32 time)
+static void release(EekGtkKeyboard *self, guint32 time, guint64 point_id)
 {
     EekGtkKeyboardPrivate *priv = eek_gtk_keyboard_get_instance_private (self);
     if (!priv->keyboard) {
         return;
     }
-    squeek_layout_release(eekboard_context_service_get_keyboard(priv->eekboard_context)->layout,
+    repeat_cancel (self, point_id);
+    squeek_layout_release(priv->keyboard->layout,
                           priv->submission, priv->render_geometry.widget_to_layout, time,
-                          priv->popover, priv->state_manager, self);
+                          priv->popover, priv->state_manager, self,
+                          point_id);
 }
 
 static gboolean
@@ -192,7 +305,8 @@ eek_gtk_keyboard_real_button_press_event (GtkWidget      *self,
                                           GdkEventButton *event)
 {
     if (event->type == GDK_BUTTON_PRESS && event->button == 1) {
-        depress(EEK_GTK_KEYBOARD(self), event->x, event->y, event->time);
+        depress(EEK_GTK_KEYBOARD(self), event->x, event->y, event->time,
+                MOUSE_POINT_ID);
     }
     return TRUE;
 }
@@ -204,7 +318,7 @@ eek_gtk_keyboard_real_button_release_event (GtkWidget      *self,
 {
     if (event->type == GDK_BUTTON_RELEASE && event->button == 1) {
         // TODO: can the event have different coords than the previous move event?
-        release(EEK_GTK_KEYBOARD(self), event->time);
+        release(EEK_GTK_KEYBOARD(self), event->time, MOUSE_POINT_ID);
     }
     return TRUE;
 }
@@ -215,7 +329,7 @@ eek_gtk_keyboard_leave_event (GtkWidget      *self,
 {
     if (event->type == GDK_LEAVE_NOTIFY) {
         // TODO: can the event have different coords than the previous move event?
-        release(EEK_GTK_KEYBOARD(self), event->time);
+        release(EEK_GTK_KEYBOARD(self), event->time, MOUSE_POINT_ID);
     }
     return TRUE;
 }
@@ -226,40 +340,34 @@ eek_gtk_keyboard_real_motion_notify_event (GtkWidget      *self,
                                            GdkEventMotion *event)
 {
     if (event->state & GDK_BUTTON1_MASK) {
-        drag(EEK_GTK_KEYBOARD(self), event->x, event->y, event->time);
+        drag(EEK_GTK_KEYBOARD(self), event->x, event->y, event->time,
+             MOUSE_POINT_ID);
     }
     return TRUE;
 }
 
-// Only one touch stream at a time allowed. Others will be completely ignored.
+// Each touch point is tracked independently so a second finger down does not
+// cancel the first, allowing rollover and chording.
 static gboolean
 handle_touch_event (GtkWidget     *widget,
                     GdkEventTouch *event)
 {
-    EekGtkKeyboard        *self = EEK_GTK_KEYBOARD (widget);
-    EekGtkKeyboardPrivate *priv = eek_gtk_keyboard_get_instance_private (self);
+    EekGtkKeyboard *self = EEK_GTK_KEYBOARD (widget);
+    guint64 point_id = (guint64) (guintptr) event->sequence;
 
-    /* For each new touch, release the previous one and record the new event
-       sequence. */
-    if (event->type == GDK_TOUCH_BEGIN) {
-        release(self, event->time);
-        priv->sequence = event->sequence;
-        depress(self, event->x, event->y, event->time);
-        return TRUE;
-    }
-
-    /* Only allow the latest touch point to be dragged. */
-    if (event->type == GDK_TOUCH_UPDATE && event->sequence == priv->sequence) {
-        drag(self, event->x, event->y, event->time);
-    }
-    else if (event->type == GDK_TOUCH_END || event->type == GDK_TOUCH_CANCEL) {
-        // TODO: can the event have different coords than the previous update event?
-        /* Only respond to the release of the latest touch point. Previous
-           touches have already been released. */
-        if (event->sequence == priv->sequence) {
-            release(self, event->time);
-            priv->sequence = NULL;
-        }
+    switch (event->type) {
+    case GDK_TOUCH_BEGIN:
+        depress(self, event->x, event->y, event->time, point_id);
+        break;
+    case GDK_TOUCH_UPDATE:
+        drag(self, event->x, event->y, event->time, point_id);
+        break;
+    case GDK_TOUCH_END:
+    case GDK_TOUCH_CANCEL:
+        release(self, event->time, point_id);
+        break;
+    default:
+        break;
     }
     return TRUE;
 }
@@ -270,6 +378,7 @@ eek_gtk_keyboard_real_unmap (GtkWidget *self)
     EekGtkKeyboardPrivate *priv =
         eek_gtk_keyboard_get_instance_private (EEK_GTK_KEYBOARD (self));
 
+    repeat_cancel_all (EEK_GTK_KEYBOARD (self));
     if (priv->keyboard) {
         squeek_layout_release_all_only(
             priv->keyboard->layout,
@@ -305,6 +414,12 @@ eek_gtk_keyboard_dispose (GObject *object)
     if (priv->kb_signal != 0) {
         g_signal_handler_disconnect(priv->eekboard_context, priv->kb_signal);
         priv->kb_signal = 0;
+    }
+
+    repeat_cancel_all (self);
+    if (priv->repeat_states) {
+        g_hash_table_unref (priv->repeat_states);
+        priv->repeat_states = NULL;
     }
 
     if (priv->renderer) {
@@ -364,6 +479,9 @@ eek_gtk_keyboard_init (EekGtkKeyboard *self)
     } else {
         g_warning ("Failed to init libfeedback: %s", err->message);
     }
+
+    priv->repeat_states = g_hash_table_new_full (g_direct_hash, g_direct_equal,
+                                                 NULL, NULL);
 
     GtkIconTheme *theme = gtk_icon_theme_get_default ();
 

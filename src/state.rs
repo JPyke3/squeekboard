@@ -206,6 +206,10 @@ pub struct Application {
     /// but not sure about being allowed on non-touch displays.
     pub preferred_output: Option<OutputId>,
     pub outputs: HashMap<OutputId, OutputState>,
+    /// Output name -> output id, populated from wl_output v4 name events.
+    pub output_names: HashMap<OutputId, Option<String>>,
+    /// Preferred output name from `--output` or the connector env var.
+    pub preferred_output_name: Option<String>,
     /// We presume that the system always has some preference,
     /// even though we receive the preference after init,
     /// and we might not receive one at all (gsettings missing).
@@ -223,6 +227,10 @@ impl Application {
     // The downside is that adding actual state should not cause transitions.
     // Another acceptable alternative is to allow explicitly uninitialized parts.
     pub fn new(now: Instant) -> Self {
+        Self::new_with_output(now, None)
+    }
+
+    pub fn new_with_output(now: Instant, preferred_output_name: Option<String>) -> Self {
         Self {
             im: InputMethod::InactiveSince(now),
             visibility_override: visibility::State::NotForced,
@@ -230,12 +238,26 @@ impl Application {
             debug_mode_enabled: false,
             preferred_output: None,
             outputs: Default::default(),
+            output_names: Default::default(),
+            preferred_output_name,
             layout_choice: LayoutChoice {
                 name: String::from("us"),
                 source: LayoutSource::Xkb,
             },
             overlay_layout: None,
         }
+    }
+
+    /// Prefer the output matching the requested name, if it is known.
+    fn choose_preferred_output(&self) -> Option<OutputId> {
+        let name = self.preferred_output_name.as_deref()?;
+        self.output_names.iter().find_map(|(&id, out_name)| {
+            if out_name.as_deref() == Some(name) {
+                Some(id)
+            } else {
+                None
+            }
+        })
     }
 
     pub fn apply_event(self, event: Event, now: Instant) -> Self {
@@ -273,16 +295,23 @@ impl Application {
             Event::Output(outputs::Event { output, change }) => {
                 let mut app = self;
                 match change {
-                    outputs::ChangeType::Altered(state) => {
+                    outputs::ChangeType::Altered(state, name) => {
                         app.outputs.insert(output, state);
-                        app.preferred_output = app.preferred_output.or(Some(output));
+                        app.output_names.insert(output, name);
+                        app.preferred_output = app
+                            .choose_preferred_output()
+                            .or_else(|| app.preferred_output)
+                            .or(Some(output));
                     },
                     outputs::ChangeType::Removed => {
                         app.outputs.remove(&output);
+                        app.output_names.remove(&output);
                         if app.preferred_output == Some(output) {
                             // There's currently no policy to choose one output over another,
                             // so just take whichever comes first.
-                            app.preferred_output = app.outputs.keys().next().map(|output| *output);
+                            app.preferred_output = app
+                                .choose_preferred_output()
+                                .or_else(|| app.outputs.keys().next().copied());
                         }
                     },
                 };

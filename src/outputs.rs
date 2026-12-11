@@ -70,6 +70,16 @@ pub mod c {
             WlOutput,
             i32, // factor
         ),
+        name: extern fn(
+            T, // data
+            WlOutput,
+            *const c_char, // name
+        ),
+        description: extern fn(
+            T, // data
+            WlOutput,
+            *const c_char, // description
+        ),
     }
     
     bitflags!{
@@ -217,7 +227,7 @@ pub mod c {
                 output.current = output.pending.clone();
                 Some(Event {
                     output: OutputId(wl_output),
-                    change: ChangeType::Altered(output.current),
+                    change: ChangeType::Altered(output.current, output.name.clone()),
                 })
             },
             None => {
@@ -253,6 +263,35 @@ pub mod c {
         };
     }
 
+    extern fn outputs_handle_name(
+        outputs: COutputs,
+        wl_output: WlOutput,
+        name: *const c_char,
+    ) {
+        let name = crate::util::c::as_str(&name)
+            .ok()
+            .flatten()
+            .map(String::from);
+
+        let outputs = outputs.clone_ref();
+        let mut collection = outputs.borrow_mut();
+        match collection.find_output_mut(wl_output) {
+            Some(output) => { output.name = name; }
+            None => log_print!(
+                logging::Level::Warning,
+                "Got name on unknown output",
+            ),
+        };
+    }
+
+    extern fn outputs_handle_description(
+        _outputs: COutputs,
+        _wl_output: WlOutput,
+        _description: *const c_char,
+    ) {
+        // Output description is not used for placement.
+    }
+
     // End callbacks
 
     #[no_mangle]
@@ -271,6 +310,7 @@ pub mod c {
                 output: output.clone(),
                 pending: OutputState::uninitialized(),
                 current: OutputState::uninitialized(),
+                name: None,
             },
             id,
         ));
@@ -282,6 +322,8 @@ pub mod c {
                 mode: outputs_handle_mode,
                 done: outputs_handle_done,
                 scale: outputs_handle_scale,
+                name: outputs_handle_name,
+                description: outputs_handle_description,
             } as *const WlOutputListener<COutputs>,
             raw_collection,
         )};
@@ -432,6 +474,7 @@ struct Output {
     output: c::WlOutput,
     pending: OutputState,
     current: OutputState,
+    name: Option<String>,
 }
 
 #[derive(Debug)]
@@ -486,14 +529,14 @@ impl Outputs {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum ChangeType {
-    /// Added or changed
-    Altered(OutputState),
+    /// Added or changed, with the output name if advertised (wl_output v4).
+    Altered(OutputState, Option<String>),
     Removed,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Event {
     pub output: OutputId,
     pub change: ChangeType,

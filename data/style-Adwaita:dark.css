@@ -10,7 +10,8 @@ sq_view sq_button {
 }
 
 sq_button:active {
-    background: #747077;
+    background: #8a8690;
+    box-shadow: inset 0 0 0 1px #b5b0bd;
 }
 
 sq_button.subtle-highlight,
@@ -20,7 +21,7 @@ sq_button.subtle-highlight-2 {
 
 sq_button.subtle-highlight:active,
 sq_button.subtle-highlight-2:active {
-    background: #676669;
+    background: #848187;
 }
 
 sq_button.emoji-group,
@@ -33,7 +34,7 @@ sq_button.character-group {
 
 sq_button.emoji-group:active,
 sq_button.character-group:active {
-    background: #747077;
+    background: #8a8690;
     border-bottom: 0.4999px;
     border-style: solid;
     border-color: alpha(white, 0.225);
@@ -51,7 +52,7 @@ sq_button.change-view-3 {
 sq_button.change-view:active,
 sq_button.change-view-2:active,
 sq_button.change-view-3:active {
-    background: #747077;
+    background: #8a8690;
     border-bottom: 0.4999px;
     border-style: solid;
     border-color: alpha(white, 0.225);
@@ -81,7 +82,7 @@ sq_button.special:active,
 sq_button.special-2:active,
 sq_button.special-3:active,
 sq_button.wide:active {
-    background: #37353c;
+    background: #5a5760;
 }
 
 sq_button.latched {

@@ -11,7 +11,8 @@ sq_button {
 }
 
 sq_button:active {
-    background: alpha(@theme_fg_color, 0.11);
+    background: alpha(@theme_fg_color, 0.26);
+    box-shadow: inset 0 0 0 1px alpha(@theme_fg_color, 0.35);
 }
 
 sq_button.subtle-highlight,
@@ -21,7 +22,7 @@ sq_button.subtle-highlight-2 {
 
 sq_button.subtle-highlight:active,
 sq_button.subtle-highlight-2:active {
-    background: alpha(@theme_fg_color, 0.16);
+    background: alpha(@theme_fg_color, 0.30);
 }
 
 sq_button.emoji-group,
@@ -34,7 +35,7 @@ sq_button.character-group {
 
 sq_button.emoji-group:active,
 sq_button.character-group:active {
-    background: alpha(@theme_fg_color, 0.16);
+    background: alpha(@theme_fg_color, 0.30);
     border-bottom: 0.4999px;
     border-style: solid;
     border-color: alpha(@theme_fg_color, 0.175);
@@ -52,7 +53,7 @@ sq_button.change-view-3 {
 sq_button.change-view:active,
 sq_button.change-view-2:active,
 sq_button.change-view-3:active {
-    background: alpha(@theme_fg_color, 0.2);
+    background: alpha(@theme_fg_color, 0.34);
     border-bottom: 0.4999px;
     border-style: solid;
     border-color: alpha(@theme_fg_color, 0.175);
@@ -82,7 +83,7 @@ sq_button.special:active,
 sq_button.special-2:active,
 sq_button.special-3:active,
 sq_button.wide:active {
-    background: alpha(@theme_fg_color, 0.2);
+    background: alpha(@theme_fg_color, 0.34);
 }
 
 sq_button.latched {

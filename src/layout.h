@@ -43,7 +43,8 @@ void squeek_layout_release(struct squeek_layout *layout,
                            uint32_t timestamp,
                            struct squeek_popover *popover,
                            struct squeek_state_manager *state,
-                           EekGtkKeyboard *ui_keyboard);
+                           EekGtkKeyboard *ui_keyboard,
+                           uint64_t point_id);
 void squeek_layout_release_all_only(struct squeek_layout *layout,
                                     struct submission *submission,
                                     uint32_t timestamp);
@@ -51,14 +52,23 @@ void squeek_layout_depress(struct squeek_layout *layout,
                            struct submission *submission,
                            double x_widget, double y_widget,
                            struct transformation widget_to_layout,
-                           uint32_t timestamp, EekGtkKeyboard *ui_keyboard);
+                           uint32_t timestamp, EekGtkKeyboard *ui_keyboard,
+                           uint64_t point_id);
 void squeek_layout_drag(struct squeek_layout *layout,
                         struct submission *submission,
                         double x_widget, double y_widget,
                         struct transformation widget_to_layout,
                         uint32_t timestamp, struct squeek_popover *popover,
                         struct squeek_state_manager *state,
-                        EekGtkKeyboard *ui_keyboard);
+                        EekGtkKeyboard *ui_keyboard,
+                        uint64_t point_id);
+uint8_t squeek_layout_key_repeatable_at(const struct squeek_layout *layout,
+                                        double x_widget, double y_widget,
+                                        struct transformation widget_to_layout);
+uint8_t squeek_layout_repeat_key(struct squeek_layout *layout,
+                                 struct submission *submission,
+                                 uint32_t timestamp,
+                                 uint64_t point_id);
 void squeek_layout_draw_all_changed(struct squeek_layout *layout, EekRenderer* renderer, cairo_t     *cr, struct submission *submission);
 void squeek_draw_layout_base_view(struct squeek_layout *layout, EekRenderer* renderer, cairo_t     *cr);
 #endif

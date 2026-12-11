@@ -22,13 +22,13 @@ use std::ffi::CString;
 
 use crate::vkeyboard::c::ZwpVirtualKeyboardV1;
 use crate::action::Modifier;
+use crate::backend;
+use crate::backend::{BackendKind, KeyBackend, KeyMap};
 use crate::imservice;
 use crate::imservice::IMService;
-use crate::keyboard::{ KeyCode, KeyStateId, Modifiers, PressType };
+use crate::keyboard::{ KeyCode, KeyStateId };
 use crate::layout;
 use crate::util::vec_remove;
-use crate::vkeyboard;
-use crate::vkeyboard::VirtualKeyboard;
 
 // traits
 use std::iter::FromIterator;
@@ -78,11 +78,9 @@ enum SubmittedAction {
 
 pub struct Submission {
     imservice: Option<Box<IMService>>,
-    virtual_keyboard: VirtualKeyboard,
+    backend: Box<dyn KeyBackend>,
     modifiers_active: Vec<(KeyStateId, Modifier)>,
     pressed: Vec<(KeyStateId, SubmittedAction)>,
-    keymap_fds: Vec<vkeyboard::c::KeyMap>,
-    keymap_idx: Option<usize>,
 }
 
 pub enum SubmitData<'a> {
@@ -92,14 +90,16 @@ pub enum SubmitData<'a> {
 }
 
 impl Submission {
-    pub fn new(vk: ZwpVirtualKeyboardV1, imservice: Option<Box<IMService>>) -> Self {
+    pub fn new(
+        kind: BackendKind,
+        vk: ZwpVirtualKeyboardV1,
+        imservice: Option<Box<IMService>>,
+    ) -> Self {
         Submission {
             imservice,
+            backend: backend::new_backend(kind, vk),
             modifiers_active: Vec::new(),
-            virtual_keyboard: VirtualKeyboard(vk),
             pressed: Vec::new(),
-            keymap_fds: Vec::new(),
-            keymap_idx: None,
         }
     }
 
@@ -110,9 +110,10 @@ impl Submission {
         key_id: KeyStateId,
         data: SubmitData,
         keycodes: &Vec<KeyCode>,
-        time: Timestamp,
+        _time: Timestamp,
     ) {
         let mods_are_on = !self.modifiers_active.is_empty();
+        let is_submit = matches!(data, SubmitData::Text(_) | SubmitData::Keycodes);
 
         let was_committed_as_text = match (&mut self.imservice, mods_are_on) {
             (Some(imservice), false) => {
@@ -152,42 +153,25 @@ impl Submission {
         let submit_action = match was_committed_as_text {
             true => SubmittedAction::IMService,
             false => {
-                let keycodes_count = keycodes.len();
-                for keycode in keycodes.iter() {
-                    self.select_keymap(keycode.keymap_idx, time);
-                    let keycode = keycode.code;
-                    match keycodes_count {
-                        // Pressing a key made out of a single keycode is simple:
-                        // press on press, release on release.
-                        1 => self.virtual_keyboard.switch(
-                            keycode,
-                            PressType::Pressed,
-                            time,
-                        ),
-                        // A key made of multiple keycodes
-                        // has to submit them one after the other.
-                        _ => {
-                            self.virtual_keyboard.switch(
-                                keycode.clone(),
-                                PressType::Pressed,
-                                time,
-                            );
-                            self.virtual_keyboard.switch(
-                                keycode.clone(),
-                                PressType::Released,
-                                time,
-                            );
-                        },
-                    };
-                }
+                let latched: Vec<Modifier> = self.modifiers_active
+                    .iter()
+                    .map(|(_id, modifier)| *modifier)
+                    .collect();
+                self.backend.submit(keycodes, &latched);
                 SubmittedAction::VirtualKeyboard(keycodes.clone())
             },
         };
         
         self.pressed.push((key_id, submit_action));
+
+        // Latched modifiers are one-shot: consume them after any non-modifier
+        // Submit so Ctrl+C, Shift+{ and Alt+... do not stick.
+        if is_submit && !self.modifiers_active.is_empty() {
+            self.clear_all_modifiers();
+        }
     }
     
-    pub fn handle_release(&mut self, key_id: KeyStateId, time: Timestamp) {
+    pub fn handle_release(&mut self, key_id: KeyStateId, _time: Timestamp) {
         let index = self.pressed.iter().position(|(id, _)| *id == key_id);
         if let Some(index) = index {
             let (_id, action) = self.pressed.remove(index);
@@ -197,26 +181,28 @@ impl Submission {
                 // no matter if the imservice got activated,
                 // keys must be released
                 SubmittedAction::VirtualKeyboard(keycodes) => {
-                    let keycodes_count = keycodes.len();
-                    match keycodes_count {
-                        1 => {
-                            let keycode = &keycodes[0];
-                            self.select_keymap(keycode.keymap_idx, time);
-                            self.virtual_keyboard.switch(
-                                keycode.code,
-                                PressType::Released,
-                                time,
-                            );
-                        },
-                        // Design choice here: submit multiple all at press time
-                        // and do nothing at release time.
-                        _ => {},
-                    };
+                    self.backend.release(&keycodes);
                 },
             }
         };
     }
     
+    /// Emit a fresh press+release for a held key without disturbing the
+    /// normal press/release bookkeeping. Used for hold-to-repeat.
+    pub fn handle_repeat(
+        &mut self,
+        _key_id: KeyStateId,
+        keycodes: &Vec<KeyCode>,
+        _time: Timestamp,
+    ) {
+        let latched: Vec<Modifier> = self.modifiers_active
+            .iter()
+            .map(|(_id, modifier)| *modifier)
+            .collect();
+        self.backend.submit(keycodes, &latched);
+        self.backend.release(keycodes);
+    }
+
     pub fn handle_add_modifier(
         &mut self,
         key_id: KeyStateId,
@@ -238,15 +224,11 @@ impl Submission {
     }
 
     fn update_modifiers(&mut self) {
-        let raw_modifiers = self.modifiers_active.iter()
-            .map(|(_id, m)| match m {
-                Modifier::Shift => Modifiers::SHIFT,
-                Modifier::Control => Modifiers::CONTROL,
-                Modifier::Alt => Modifiers::MOD1,
-                Modifier::Mod4 => Modifiers::MOD4,
-            })
-            .fold(Modifiers::empty(), |m, n| m | n);
-        self.virtual_keyboard.set_modifiers_state(raw_modifiers);
+        let latched: Vec<Modifier> = self.modifiers_active
+            .iter()
+            .map(|(_id, modifier)| *modifier)
+            .collect();
+        self.backend.set_latched(&latched);
     }
 
     pub fn is_modifier_active(&self, modifier: Modifier) -> bool {
@@ -262,14 +244,11 @@ impl Submission {
     }
 
     fn clear_all_modifiers(&mut self) {
-        // Looks like an optimization,
-        // but preemptive cleaning is needed before setting a new keymap,
-        // so removing this check would break keymap setting.
         if self.modifiers_active.is_empty() {
             return;
         }
         self.modifiers_active = Vec::new();
-        self.virtual_keyboard.set_modifiers_state(Modifiers::empty())
+        self.backend.set_latched(&[]);
     }
 
     fn release_all_virtual_keys(&mut self, time: Timestamp) {
@@ -287,41 +266,14 @@ impl Submission {
     }
 
 
-    /// Changes keymap and clears pressed keys and modifiers.
-    ///
-    /// It's not obvious if clearing is the right thing to do, 
-    /// but keymap update may (or may not) do that,
-    /// possibly putting self.modifiers_active and self.pressed out of sync,
-    /// so a consistent stance is adopted to avoid that.
-    /// Alternatively, modifiers could be restored on the new keymap.
-    /// That approach might be difficult
-    /// due to modifiers meaning different things in different keymaps.
-    fn select_keymap(&mut self, idx: usize, time: Timestamp) {
-        if self.keymap_idx != Some(idx) {
-            self.keymap_idx = Some(idx);
-            let modifiers = self.modifiers_active.clone();
-            self.clear_all_modifiers();
-            self.release_all_virtual_keys(time);
-            let keymap = &self.keymap_fds[idx];
-            self.virtual_keyboard.update_keymap(keymap);
-            self.modifiers_active = modifiers;
-            self.update_modifiers();
-        }
-    }
-    
     pub fn use_layout(&mut self, layout: &layout::LayoutData, time: Timestamp) {
-        self.keymap_fds = layout.keymaps.iter()
-            .map(|keymap_str| vkeyboard::c::KeyMap::from_cstr(
-                keymap_str.as_c_str()
-            ))
+        let keymaps: Vec<KeyMap> = layout.keymaps.iter()
+            .map(|keymap_str| KeyMap::new(keymap_str.as_c_str()))
             .collect();
-        self.keymap_idx = None;
 
-        // This can probably be eliminated,
-        // because key presses can trigger an update anyway.
-        // However, self.keymap_idx needs to become Option<>
-        // in order to force update on new layouts.
-        self.select_keymap(0, time);
+        // Release on the old keymaps, then switch to the new ones.
+        self.release_all_virtual_keys(time);
+        self.backend.use_keymap(&keymaps);
 
         // Reset modifiers when changing layouts.
         self.clear_all_modifiers();

@@ -23,6 +23,7 @@ mod c {
 
     use crate::actors::Destination;
     use crate::actors::popover;
+    use crate::backend::BackendKind;
     use crate::event_loop::driver;
     use crate::imservice::IMService;
     use crate::imservice::c::InputMethod;
@@ -86,7 +87,7 @@ mod c {
     
     extern "C" {
         #[allow(improper_ctypes)]
-        fn init_wayland(wayland: *mut Wayland);
+        fn init_wayland(wayland: *mut Wayland, uinput: u32);
         #[allow(improper_ctypes)]
         fn eekboard_context_service_set_layout(service: HintManager, name: *const c_char, layout: *const layout::Layout, timestamp: u32);
         // This should probably only get called from the gtk main loop,
@@ -101,18 +102,28 @@ mod c {
     /// and that leads to suffering.
     #[no_mangle]
     pub extern "C"
-    fn squeek_init() -> RsObjects {
+    fn squeek_init(backend: u32, output_name: *const c_char) -> RsObjects {
+        let backend = BackendKind::from_u32(backend);
+        let output_name = crate::util::c::as_str(&output_name)
+            .ok()
+            .flatten()
+            .map(String::from);
+
         // Set up channels
         let (sender, receiver) = MainContext::channel(Priority::default());
         let now = Instant::now();
-        let state_manager = driver::Threaded::new(sender, state::Application::new(now));
+        let state_manager = driver::Threaded::new(
+            sender,
+            state::Application::new_with_output(now, output_name),
+        );
 
         debug::init(state_manager.clone());
 
         let outputs = Outputs::new(state_manager.clone());
         let mut wayland = Box::new(Wayland::new(outputs));
         let wayland_raw = &mut *wayland as *mut _;
-        unsafe { init_wayland(wayland_raw); }
+        let uinput = (backend == BackendKind::Uinput) as u32;
+        unsafe { init_wayland(wayland_raw, uinput); }
 
         let vk = wayland.virtual_keyboard;
 
@@ -121,7 +132,7 @@ mod c {
         } else {
             Some(IMService::new(wayland.input_method, state_manager.clone()))
         };
-        let submission = Submission::new(vk, imservice);
+        let submission = Submission::new(backend, vk, imservice);
         
         let popover = ArcWrapped::new(actors::popover::State::new(true));
 
