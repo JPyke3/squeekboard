@@ -1,38 +1,120 @@
 # Language: English (US)
+# Ortholinear 6x14 programming layout for the AYN Thor bottom screen.
+# 1u = 64x64. Every row sums to exactly 14u, so columns align with zero
+# stagger. Wider keys are integer multiples of 1u. The total keyboard is
+# 928 x 464 units (14*64 + 2*16 wide, 6*64 + 2*40 tall), an exact 1:2
+# height:width ratio, so square keys stay square when the panel matches.
 ---
+margins: { top: 40, side: 16, bottom: 40 }
+
 outlines:
-    default:       { width: 53.76,  height: 42 }
-    change-view:   { width: 80.64,  height: 42 }
-    change-view-2: { width: 94.08,  height: 42 }
-    large:         { width: 53.76,  height: 42 }
-    spaceline:     { width: 241.92, height: 42 }
-    special:       { width: 53.76,  height: 42 }
-    special-2:     { width: 80.64,  height: 42 }
-    special-3:     { width: 94.08,  height: 42 }
+    default:     { width: 64,  height: 64 }
+    key-2u:      { width: 128, height: 64 }
+    key-6u:      { width: 384, height: 64 }
+    change-view: { width: 64,  height: 64 }
 
 views:
     base:
-        - "q w e r t y u i o p"
-        - "a s d f g h j k l"
-        - "show_upper z x c v b n m BackSpace"
-        - "show_numbers preferences space . Return"
+        - "Esc F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 Del"
+        - "` 1 2 3 4 5 6 7 8 9 0 - = BackSpace"
+        - "Tab q w e r t y u i o p [ ] \\"
+        - "Ctrl a s d f g h j k l ; ' Return"
+        - "Shift z x c v b n m , . / Home Up End"
+        - "Sym Super Alt Space AltGr PgUp Left Down Right"
     upper:
-        - "Q W E R T Y U I O P"
-        - "A S D F G H J K L"
-        - "show_upper Z X C V B N M BackSpace"
-        - "show_numbers preferences space . Return"
-    numbers:
-        - "1 2 3 4 5 6 7 8 9 0"
-        - "@ # $ % & - _ + ( )"
-        - "show_symbols , \" ' : ; ! ? BackSpace"
-        - "show_letters preferences space . Return"
-    symbols:
-        - "~ ` | · √ π τ ÷ × ¶"
-        - "© ® £ € ¥ ^ ° * { }"
-        - "show_numbers_from_symbols \\ / < > = [ ] BackSpace"
-        - "show_letters preferences space . Return"
+        - "Esc F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 Del"
+        - "~ ! @ # $ % ^ & * ( ) _ + BackSpace"
+        - "Tab Q W E R T Y U I O P { } |"
+        - "Ctrl A S D F G H J K L : \" Return"
+        - "show_upper Z X C V B N M < > ? Home Up End"
+        - "Sym Super Alt Space AltGr PgUp Left Down Right"
+    sym:
+        - "Esc F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 Del"
+        - "~ ! @ # $ % ^ & * ( ) _ + BackSpace"
+        - "` [ ] { } < > ( ) / \\ = + -"
+        - "Ctrl Insert Del Home PgUp PgDn End Print Up Down Left Right Return"
+        - "show_upper Shift Menu Pause Break ; : ' \" ? / Home Up End"
+        - "show_letters Super Alt Space AltGr PgUp Left Down Right"
 
 buttons:
+    Alt:
+        modifier: "Alt"
+    AltGr:
+        keysym: "ISO_Level3_Shift"
+        label: "AltGr"
+    BackSpace:
+        action: "erase"
+        label: "⌫"
+    Break:
+        keysym: "Break"
+    Ctrl:
+        modifier: "Control"
+    Del:
+        keysym: "Delete"
+    Down:
+        keysym: "Down"
+        label: "↓"
+    End:
+        keysym: "End"
+    Esc:
+        keysym: "Escape"
+        label: "Esc"
+    F1:
+        keysym: "F1"
+    F2:
+        keysym: "F2"
+    F3:
+        keysym: "F3"
+    F4:
+        keysym: "F4"
+    F5:
+        keysym: "F5"
+    F6:
+        keysym: "F6"
+    F7:
+        keysym: "F7"
+    F8:
+        keysym: "F8"
+    F9:
+        keysym: "F9"
+    F10:
+        keysym: "F10"
+    F11:
+        keysym: "F11"
+    F12:
+        keysym: "F12"
+    Home:
+        keysym: "Home"
+    Insert:
+        keysym: "Insert"
+    Left:
+        keysym: "Left"
+        label: "←"
+    Menu:
+        keysym: "Menu"
+    Pause:
+        keysym: "Pause"
+    PgDn:
+        keysym: "Page_Down"
+        label: "PgDn"
+    PgUp:
+        keysym: "Page_Up"
+        label: "PgUp"
+    Print:
+        keysym: "Print"
+    Return:
+        keysym: "Return"
+        outline: "key-2u"
+    Right:
+        keysym: "Right"
+        label: "→"
+    Shift:
+        modifier: "Shift"
+    show_letters:
+        action:
+            set_view: "base"
+        outline: "change-view"
+        label: "ABC"
     show_upper:
         action:
             locking:
@@ -40,40 +122,18 @@ buttons:
                 unlock_view: "base"
         outline: "change-view"
         icon: "key-shift"
-    BackSpace:
-        outline: "special-2"
-        icon: "edit-clear-symbolic"
-        action: "erase"
-    preferences:
-        action: "show_prefs"
-        outline: "special"
-        icon: "keyboard-mode-symbolic"
-    show_numbers:
-        action:
-            set_view: "numbers"
-        outline: "change-view-2"
-        label: "123"
-    show_numbers_from_symbols:
-        action:
-            set_view: "numbers"
-        outline: "change-view"
-        label: "123"
-    show_letters:
-        action:
-            set_view: "base"
-        outline: "change-view-2"
-        label: "ABC"
-    show_symbols:
-        action:
-            set_view: "symbols"
-        outline: "change-view"
-        label: "*/="
-    .:
-        outline: "large"
-    space:
-        outline: "spaceline"
+    Space:
+        outline: "key-6u"
         text: " "
-    Return:
-        outline: "special-3"
-        icon: "key-enter"
-        keysym: "Return"
+    Super:
+        modifier: "Mod4"
+    Sym:
+        action:
+            set_view: "sym"
+        outline: "change-view"
+        label: "Sym"
+    Tab:
+        keysym: "Tab"
+    Up:
+        keysym: "Up"
+        label: "↑"

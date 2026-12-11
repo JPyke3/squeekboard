@@ -390,7 +390,8 @@ Outcome:
             .map(|px_size| {
                 // Assume isotropy.
                 // Pixel / Millimeter
-                let pixel_density = output.get_physical_size()
+                let physical_size = output.get_physical_size();
+                let pixel_density = physical_size
                     .and_then(|size| size.width)
                     .map(|width| Rational {
                         numerator: px_size.width as i32, // Pixel
@@ -410,16 +411,26 @@ Outcome:
                 };
 
                 // TODO: Calculate this, based on the selected layout.
-                const ROW_COUNT: u32 = 4;
+                // The 6-row ortholinear layout needs more vertical room than
+                // the default 4-row layout, so the panel cannot be capped to
+                // a 4-row height.
+                const ROW_COUNT: u32 = 6;
 
                 let ideal_panel_height = IDEAL_BUTTON_SIZE * ROW_COUNT as i32;
                 let ideal_panel_height_px = (ideal_panel_height * pixel_density).ceil().0 as u32;
 
-                let screen_width = output.get_physical_size().unwrap().width.unwrap_or(Millimeter(60));
-                let screen_height = output.get_physical_size().unwrap().height.unwrap_or(Millimeter(120));
+                // Physical size is only used to pick the Base layout on small
+                // portrait outputs. Fall back to a phone-sized portrait guess
+                // when it is missing, and rely on pixel dimensions for the
+                // actual orientation so landscape outputs stay Wide.
+                let screen_width = physical_size
+                    .and_then(|size| size.width)
+                    .unwrap_or(Millimeter(60));
+                let screen_height = physical_size
+                    .and_then(|size| size.height)
+                    .unwrap_or(Millimeter(120));
                 let screen_size_short_side = cmp::min(screen_width, screen_height);
-
-                let screen_aspect_ratio = {px_size.height as f64 / px_size.width as f64};
+                let is_portrait = px_size.width < px_size.height;
 
                 let gsettings = Settings::new("sm.puri.Squeekboard");
                 let scale_setting_horizontal = gsettings.double("scale-in-horizontal-screen-orientation");
@@ -431,7 +442,9 @@ Outcome:
                 // TODO: query layout database and choose one directly
                 let (arrangement, layout_aspect_ratio) = {
                     // TODO: Check if there is a better size-range for using the compact layout.
-                    if screen_width < screen_height && screen_size_short_side < Millimeter(115) {(
+                    // A landscape output is always Wide, even when the
+                    // compositor reports no (or a bogus) physical size.
+                    if is_portrait && screen_size_short_side < Millimeter(115) {(
                         ArrangementKind::Base,
                         Rational {
                             numerator: 700,
@@ -439,9 +452,11 @@ Outcome:
                         },
                     )} else {(
                         ArrangementKind::Wide,
+                        // 6 rows / 14 columns plus margins, rounded up so the
+                        // ortholinear keys keep their square shape.
                         Rational {
-                            numerator: 500,
-                            denominator: 1600,
+                            numerator: 1,
+                            denominator: 2,
                         },
                     )}
                 };
@@ -452,27 +467,31 @@ Outcome:
                         (layout_aspect_ratio * px_size.width as i32).ceil() as u32,
                     );
 
-                      let panel_height = {
-                                if arrangement == ArrangementKind::Base && screen_width < screen_height {
-                            cmp::min((px_size.height as f64 / (screen_aspect_ratio / (7.0 / 12.0))) as u32, px_size.height / 2)}
-                           else if arrangement == ArrangementKind::Wide && screen_width < screen_height {
-                            cmp::min((px_size.height as f64 / (screen_aspect_ratio / (5.0 / 16.0))) as u32, px_size.height / 2)}
-                           else if arrangement == ArrangementKind::Wide {
-                            cmp::min(cmp::max(px_size.height / 3 as u32, recommended_panel_height), px_size.height / 2)}
-                           else {px_size.height / 2}
-                           };
+                let wide_panel_aspect = 1.0 / 2.0;
+                let panel_height = if arrangement == ArrangementKind::Base && is_portrait {
+                    cmp::min((px_size.width as f64 * (7.0 / 12.0)) as u32, px_size.height / 2)
+                } else if arrangement == ArrangementKind::Wide && is_portrait {
+                    cmp::min((px_size.width as f64 * wide_panel_aspect) as u32, px_size.height / 2)
+                } else if arrangement == ArrangementKind::Wide {
+                    cmp::min(
+                        cmp::max(px_size.height / 3, recommended_panel_height),
+                        (px_size.height as f64 * (3.0 / 4.0)) as u32,
+                    )
+                } else {
+                    px_size.height / 2
+                };
 
                 (
                     PixelSize {
                         scale_factor: output.scale as u32,
                         // Set the height of the panel for the layout.
-                        pixels: if screen_width < screen_height {
+                        pixels: if is_portrait {
                                  cmp::min((panel_height as f64 * scale_setting_vertical) as u32,
-                                        (px_size.height as f64 * (2.0 / 3.0)) as u32)
+                                        (px_size.height as f64 * (3.0 / 4.0)) as u32)
                                         }
                                 else {
                                  cmp::min((panel_height as f64 * scale_setting_horizontal) as u32,
-                                        (px_size.height as f64 * (2.0 / 3.0)) as u32)
+                                        (px_size.height as f64 * (3.0 / 4.0)) as u32)
                                         },
                     },
                     arrangement,
@@ -819,11 +838,11 @@ pub mod test {
                     scale_factor: scale as u32,
                     pixels: if pixel_width < pixel_height {
                              cmp::min((expected_pixel_height as f64 * scale_setting_vertical) as u32,
-                                               (pixel_height as f64 * (2.0 / 3.0)) as u32)
+                                               (pixel_height as f64 * (3.0 / 4.0)) as u32)
                                                }
                           else {
                              cmp::min((expected_pixel_height as f64 * scale_setting_horizontal) as u32,
-                                               (pixel_height as f64 * (2.0 / 3.0)) as u32)
+                                               (pixel_height as f64 * (3.0 / 4.0)) as u32)
                                                },
                 },
                 ArrangementKind::Base,
@@ -868,11 +887,11 @@ pub mod test {
                     scale_factor: scale as u32,
                     pixels: if pixel_width < pixel_height {
                              cmp::min((expected_pixel_height as f64 * scale_setting_vertical) as u32,
-                                               (pixel_height as f64 * (2.0 / 3.0)) as u32)
+                                               (pixel_height as f64 * (3.0 / 4.0)) as u32)
                                                }
                           else {
                              cmp::min((expected_pixel_height as f64 * scale_setting_horizontal) as u32,
-                                               (pixel_height as f64 * (2.0 / 3.0)) as u32)
+                                               (pixel_height as f64 * (3.0 / 4.0)) as u32)
                                                },
                 },
                 ArrangementKind::Wide,
@@ -1022,6 +1041,43 @@ pub mod test {
     fn size_legion_go() {scaling_test_wide(1600, 2560, 119, 190, 1, 500)}
     #[test]
     fn size_legion_go_horizontal() {scaling_test_wide(2560, 1600, 190, 119, 1, 533)}
+
+  // 1.148:1 (DSI-1 bottom screen, rotated)
+    #[test]
+    fn size_ayn_thor_bottom() {
+        use crate::outputs::{Mode, Geometry, c, Size};
+
+        let output = |scale: i32| OutputState {
+            current_mode: Some(Mode {
+                width: 1240,
+                height: 1080,
+            }),
+            geometry: Some(Geometry {
+                transform: c::Transform::Normal,
+                phys_size: Size {
+                    width: Some(Millimeter(76)),
+                    height: Some(Millimeter(66)),
+                },
+            }),
+            scale,
+        };
+
+        // 14 columns / 6 rows: 1240 * 1/2 = 620 px. Must not be capped to
+        // px_size.height / 2 = 540 px.
+        let (scale1, arrangement1) =
+            Application::get_preferred_height_and_arrangement(&output(1)).unwrap();
+        assert_eq!(arrangement1, ArrangementKind::Wide);
+        assert!(scale1.pixels >= 580, "scale 1 panel height too small: {:?}", scale1);
+
+        let (scale2, arrangement2) =
+            Application::get_preferred_height_and_arrangement(&output(2)).unwrap();
+        assert_eq!(arrangement2, ArrangementKind::Wide);
+        assert!(
+            scale2.pixels / scale2.scale_factor as u32 >= 290,
+            "scale 2 logical panel height too small: {:?}",
+            scale2
+        );
+    }
 
   // 5:3
     #[test]
